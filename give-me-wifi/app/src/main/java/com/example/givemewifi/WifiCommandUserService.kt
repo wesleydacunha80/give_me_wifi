@@ -10,14 +10,26 @@ import kotlin.concurrent.thread
 
 class WifiCommandUserService() : IWifiCommandService.Stub() {
 
+    private var serviceContext: Context? = null
+
     @Keep
-    constructor(context: Context) : this()
+    constructor(context: Context) : this() {
+        serviceContext = context
+    }
 
     override fun destroy() {
+        serviceContext?.let { FileLogger.log(it, "WifiUserService", "destroy") }
         System.exit(0)
     }
 
     override fun executeConnectNetwork(ssid: String, mode: String, passphrase: String): Bundle {
+        serviceContext?.let {
+            FileLogger.log(
+                it,
+                "WifiUserService",
+                "execute_connect ssid=$ssid mode=$mode passphrase=$passphrase"
+            )
+        }
         return try {
             val process = ProcessBuilder(
                 "/system/bin/cmd",
@@ -41,6 +53,13 @@ class WifiCommandUserService() : IWifiCommandService.Stub() {
                 putInt(ShizukuManager.KEY_EXIT_CODE, exitCode)
                 putString(ShizukuManager.KEY_STDOUT, stdoutCollector.output)
                 putString(ShizukuManager.KEY_STDERR, stderrCollector.output)
+                serviceContext?.let {
+                    FileLogger.log(
+                        it,
+                        "WifiUserService",
+                        "execute_result exitCode=$exitCode stdout=${stdoutCollector.output.replace('\n', '|')} stderr=${stderrCollector.output.replace('\n', '|')}"
+                    )
+                }
                 if (exitCode != 0) {
                     putString(
                         ShizukuManager.KEY_ERROR,
@@ -51,6 +70,13 @@ class WifiCommandUserService() : IWifiCommandService.Stub() {
                 }
             }
         } catch (t: Throwable) {
+            serviceContext?.let {
+                FileLogger.log(
+                    it,
+                    "WifiUserService",
+                    "execute_exception error=${t.message ?: t.javaClass.simpleName}"
+                )
+            }
             Bundle().apply {
                 putInt(ShizukuManager.KEY_EXIT_CODE, -1)
                 putString(ShizukuManager.KEY_STDOUT, "")

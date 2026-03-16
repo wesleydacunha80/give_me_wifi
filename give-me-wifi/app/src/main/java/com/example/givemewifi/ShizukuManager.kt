@@ -59,10 +59,12 @@ object ShizukuManager {
     private var serviceConnection: ServiceConnection? = null
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        appContext?.let { FileLogger.log(it, "Shizuku", "binder_received") }
         refreshState()
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        appContext?.let { FileLogger.log(it, "Shizuku", "binder_dead") }
         wifiCommandService = null
         serviceConnection = null
         refreshState()
@@ -70,6 +72,7 @@ object ShizukuManager {
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
         if (requestCode == REQUEST_PERMISSION_CODE) {
+            appContext?.let { FileLogger.log(it, "Shizuku", "permission_result received") }
             refreshState()
         }
     }
@@ -77,6 +80,7 @@ object ShizukuManager {
     fun initialize(context: Context) {
         appContext = context.applicationContext
         if (initialized) {
+            FileLogger.log(appContext!!, "Shizuku", "initialize reused")
             refreshState()
             return
         }
@@ -85,6 +89,7 @@ object ShizukuManager {
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionListener)
         initialized = true
+        FileLogger.log(appContext!!, "Shizuku", "initialize fresh")
         refreshState()
     }
 
@@ -122,12 +127,21 @@ object ShizukuManager {
                 else -> "Shizuku permission is required"
             }
         )
+        appContext?.let {
+            FileLogger.log(
+                it,
+                "Shizuku",
+                "state installed=$installed running=$running permissionGranted=$permissionGranted permissionDenied=$permissionDenied backend=${backendLabel ?: "<null>"}"
+            )
+        }
     }
 
     fun requestPermission() {
         if (!state.value.isRunning || state.value.permissionGranted) {
+            appContext?.let { FileLogger.log(it, "Shizuku", "request_permission skipped") }
             return
         }
+        appContext?.let { FileLogger.log(it, "Shizuku", "request_permission start") }
         Shizuku.requestPermission(REQUEST_PERMISSION_CODE)
     }
 
@@ -139,6 +153,11 @@ object ShizukuManager {
     ): PrivilegedCommandResult {
         initialize(context)
         val currentState = state.value
+        FileLogger.log(
+            context,
+            "Shizuku",
+            "execute_connect ssid=$ssid mode=$networkMode passphrase=$passphrase ready=${currentState.isReady}"
+        )
         if (!currentState.isInstalled) {
             return PrivilegedCommandResult(
                 exitCode = -1,
@@ -171,6 +190,11 @@ object ShizukuManager {
         return try {
             val service = bindUserService(context.applicationContext)
             val bundle = service.executeConnectNetwork(ssid, networkMode, passphrase)
+            FileLogger.log(
+                context,
+                "Shizuku",
+                "execute_result exitCode=${bundle.getInt(KEY_EXIT_CODE, -1)} error=${bundle.getString(KEY_ERROR) ?: "<null>"}"
+            )
             PrivilegedCommandResult(
                 exitCode = bundle.getInt(KEY_EXIT_CODE, -1),
                 stdout = bundle.getString(KEY_STDOUT).orEmpty(),
@@ -178,6 +202,7 @@ object ShizukuManager {
                 errorMessage = bundle.getString(KEY_ERROR)
             )
         } catch (t: Throwable) {
+            FileLogger.log(context, "Shizuku", "execute_exception error=${t.message ?: t.javaClass.simpleName}")
             PrivilegedCommandResult(
                 exitCode = -1,
                 stdout = "",
@@ -189,6 +214,7 @@ object ShizukuManager {
 
     fun unbindUserService() {
         val connection = serviceConnection ?: return
+        appContext?.let { FileLogger.log(it, "Shizuku", "unbind_user_service") }
         runCatching {
             Shizuku.unbindUserService(createUserServiceArgs(), connection, true)
         }
@@ -205,6 +231,7 @@ object ShizukuManager {
             suspendCancellableCoroutine<IWifiCommandService> { continuation ->
                 val connection = object : ServiceConnection {
                     override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                        appContext?.let { FileLogger.log(it, "Shizuku", "user_service_connected component=${name.className}") }
                         val binder = IWifiCommandService.Stub.asInterface(service)
                         wifiCommandService = binder
                         serviceConnection = this
@@ -214,6 +241,7 @@ object ShizukuManager {
                     }
 
                     override fun onServiceDisconnected(name: ComponentName) {
+                        appContext?.let { FileLogger.log(it, "Shizuku", "user_service_disconnected component=${name.className}") }
                         wifiCommandService = null
                         serviceConnection = null
                     }
@@ -221,8 +249,10 @@ object ShizukuManager {
 
                 serviceConnection = connection
                 try {
+                    appContext?.let { FileLogger.log(it, "Shizuku", "bind_user_service start") }
                     Shizuku.bindUserService(createUserServiceArgs(context), connection)
                 } catch (t: Throwable) {
+                    appContext?.let { FileLogger.log(it, "Shizuku", "bind_user_service error=${t.message ?: t.javaClass.simpleName}") }
                     if (continuation.isActive) {
                         continuation.resumeWithException(t)
                     }

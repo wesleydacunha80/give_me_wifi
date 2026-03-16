@@ -54,6 +54,7 @@ class LoopForegroundService : Service() {
         ShizukuManager.initialize(applicationContext)
 
         if (loopJob?.isActive == true) {
+            FileLogger.log(applicationContext, "LoopService", "start_ignored already_running currentCode=${ServiceStateRepository.state.value.currentCode}")
             updateNotification(ServiceStateRepository.state.value.currentCode)
             return
         }
@@ -63,7 +64,18 @@ class LoopForegroundService : Service() {
         val networkBssid = intent?.getStringExtra(EXTRA_NETWORK_BSSID)
         val networkMode = intent?.getStringExtra(EXTRA_NETWORK_MODE)
 
+        FileLogger.reset(
+            applicationContext,
+            "ssid=${networkSsid ?: "<null>"} bssid=${networkBssid ?: "<null>"} mode=${networkMode ?: "<null>"} logPath=${FileLogger.logPath(applicationContext)}"
+        )
+        FileLogger.log(
+            applicationContext,
+            "LoopService",
+            "start intentReceived=true ssid=${networkSsid ?: "<null>"} bssid=${networkBssid ?: "<null>"} mode=${networkMode ?: "<null>"}"
+        )
+
         if (networkSsid.isNullOrBlank() || networkMode.isNullOrBlank()) {
+            FileLogger.log(applicationContext, "LoopService", "start_failed missing_ssid_or_mode")
             ServiceStateRepository.stop(
                 lastCode = null,
                 statusMessage = "Service could not start.",
@@ -93,11 +105,13 @@ class LoopForegroundService : Service() {
                     if (!isActive) break
 
                     val code = value.toString().padStart(4, '0')
+                    FileLogger.log(applicationContext, "LoopService", "trying code=$code ssid=$networkSsid mode=$networkMode")
                     ServiceStateRepository.updateRunning(code)
                     updateNotification(code)
                     runShellCommand(networkSsid, networkMode, code)
                     when (val attemptResult = awaitConnectionResult(networkSsid, code)) {
                         ConnectionAttemptResult.Connected -> {
+                            FileLogger.log(applicationContext, "LoopService", "connected code=$code ssid=$networkSsid result=success")
                             completeLoop(
                                 statusMessage = "Connected successfully to ${networkName ?: networkSsid}",
                                 lastCode = code
@@ -106,6 +120,7 @@ class LoopForegroundService : Service() {
                         }
 
                         ConnectionAttemptResult.AuthenticationFailed -> {
+                            FileLogger.log(applicationContext, "LoopService", "auth_failed code=$code ssid=$networkSsid result=continue")
                             ServiceStateRepository.updateRunning(
                                 code = code,
                                 statusMessage = "Authentication failed for $code, trying next code"
@@ -114,6 +129,7 @@ class LoopForegroundService : Service() {
                         }
 
                         is ConnectionAttemptResult.Fatal -> {
+                            FileLogger.log(applicationContext, "LoopService", "fatal_result code=$code ssid=$networkSsid error=${attemptResult.message}")
                             completeLoop(
                                 statusMessage = "Service stopped after a connection error.",
                                 lastCode = code,
@@ -129,10 +145,12 @@ class LoopForegroundService : Service() {
                     stopLoop(userStopped = false)
                 }
             } catch (cancelled: CancellationException) {
+                FileLogger.log(applicationContext, "LoopService", "cancelled currentCode=${ServiceStateRepository.state.value.currentCode}")
                 throw cancelled
             } catch (t: Throwable) {
                 val errorMessage = t.message?.takeIf { it.isNotBlank() }
                     ?: "Unknown shell command failure"
+                FileLogger.log(applicationContext, "LoopService", "command_failure currentCode=${ServiceStateRepository.state.value.currentCode} error=$errorMessage")
                 ServiceStateRepository.stop(
                     lastCode = ServiceStateRepository.state.value.currentCode,
                     statusMessage = "Service stopped after a command failure.",
@@ -151,6 +169,12 @@ class LoopForegroundService : Service() {
             "Finished iterating through 9999"
         }
 
+        FileLogger.log(
+            applicationContext,
+            "LoopService",
+            "stop requestedByUser=$userStopped currentCode=${ServiceStateRepository.state.value.currentCode}"
+        )
+
         completeLoop(
             statusMessage = statusMessage,
             lastCode = ServiceStateRepository.state.value.currentCode
@@ -160,6 +184,11 @@ class LoopForegroundService : Service() {
     private fun completeLoop(statusMessage: String, lastCode: String?, lastError: String? = null) {
         loopJob?.cancel()
         loopJob = null
+        FileLogger.log(
+            applicationContext,
+            "LoopService",
+            "complete statusMessage=${statusMessage.replace(' ', '_')} lastCode=${lastCode ?: "<null>"} lastError=${lastError ?: "<none>"}"
+        )
         ServiceStateRepository.stop(
             lastCode = lastCode,
             statusMessage = statusMessage,
@@ -229,6 +258,7 @@ class LoopForegroundService : Service() {
     }
 
     private fun runShellCommand(ssid: String, networkMode: String, code: String) {
+        FileLogger.log(applicationContext, "LoopService", "command_dispatch code=$code ssid=$ssid mode=$networkMode")
         val result = runBlocking {
             ShizukuManager.executeConnectNetwork(
                 context = applicationContext,
@@ -237,6 +267,12 @@ class LoopForegroundService : Service() {
                 passphrase = code
             )
         }
+
+        FileLogger.log(
+            applicationContext,
+            "LoopService",
+            "command_result code=$code exitCode=${result.exitCode} stdout=${sanitize(result.stdout)} stderr=${sanitize(result.stderr)} error=${sanitize(result.errorMessage)}"
+        )
 
         if (!result.isSuccess) {
             throw IllegalStateException(
@@ -247,9 +283,11 @@ class LoopForegroundService : Service() {
 
     private suspend fun awaitConnectionResult(ssid: String, code: String): ConnectionAttemptResult {
         val normalizedTargetSsid = normalizeSsid(ssid)
+        FileLogger.log(applicationContext, "LoopService", "await_connection code=$code targetSsid=${normalizedTargetSsid ?: "<null>"}")
 
         currentConnectedSsid()?.let { current ->
             if (current == normalizedTargetSsid) {
+                FileLogger.log(applicationContext, "LoopService", "already_connected code=$code currentSsid=$current")
                 return ConnectionAttemptResult.Connected
             }
         }
@@ -258,11 +296,21 @@ class LoopForegroundService : Service() {
             suspendCancellableCoroutine<ConnectionAttemptResult> { continuation ->
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(context: Context?, intent: Intent?) {
+                        FileLogger.log(
+                            applicationContext,
+                            "LoopService",
+                            "broadcast action=${intent?.action ?: "<null>"} code=$code ssid=$ssid"
+                        )
                         when (intent?.action) {
                             WifiManager.SUPPLICANT_STATE_CHANGED_ACTION -> {
                                 val supplicantError = intent.getIntExtra(
                                     WifiManager.EXTRA_SUPPLICANT_ERROR,
                                     -1
+                                )
+                                FileLogger.log(
+                                    applicationContext,
+                                    "LoopService",
+                                    "supplicant_state code=$code error=$supplicantError"
                                 )
                                 if (supplicantError == WifiManager.ERROR_AUTHENTICATING) {
                                     finishReceiver(continuation, this, ConnectionAttemptResult.AuthenticationFailed)
@@ -277,6 +325,11 @@ class LoopForegroundService : Service() {
                                 val connectedSsid = normalizeSsid(
                                     wifiInfo?.ssid ?: currentConnectedSsidRaw()
                                 )
+                                FileLogger.log(
+                                    applicationContext,
+                                    "LoopService",
+                                    "network_state code=$code connected=${networkInfo?.isConnected} connectedSsid=${connectedSsid ?: "<null>"}"
+                                )
 
                                 if (networkInfo?.isConnected == true && connectedSsid == normalizedTargetSsid) {
                                     finishReceiver(continuation, this, ConnectionAttemptResult.Connected)
@@ -287,6 +340,11 @@ class LoopForegroundService : Service() {
                                 val wifiState = intent.getIntExtra(
                                     WifiManager.EXTRA_WIFI_STATE,
                                     WifiManager.WIFI_STATE_UNKNOWN
+                                )
+                                FileLogger.log(
+                                    applicationContext,
+                                    "LoopService",
+                                    "wifi_state code=$code wifiState=$wifiState"
                                 )
                                 if (wifiState == WifiManager.WIFI_STATE_DISABLED) {
                                     finishReceiver(
@@ -314,14 +372,17 @@ class LoopForegroundService : Service() {
                 )
 
                 continuation.invokeOnCancellation {
+                    FileLogger.log(applicationContext, "LoopService", "await_cancelled code=$code")
                     runCatching { unregisterReceiver(receiver) }
                 }
             }
         }
 
-        return result ?: ConnectionAttemptResult.Fatal(
+        val finalResult = result ?: ConnectionAttemptResult.Fatal(
             "Timed out waiting for Wi-Fi to connect using passphrase $code"
         )
+        FileLogger.log(applicationContext, "LoopService", "await_result code=$code result=${finalResult.logValue()}")
+        return finalResult
     }
 
     private fun finishReceiver(
@@ -366,9 +427,22 @@ class LoopForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        FileLogger.log(applicationContext, "LoopService", "onDestroy")
         ShizukuManager.unbindUserService()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun sanitize(value: String?): String {
+        return value?.replace('\n', '|')?.ifBlank { "<blank>" } ?: "<null>"
+    }
+
+    private fun ConnectionAttemptResult.logValue(): String {
+        return when (this) {
+            ConnectionAttemptResult.Connected -> "connected"
+            ConnectionAttemptResult.AuthenticationFailed -> "authentication_failed"
+            is ConnectionAttemptResult.Fatal -> "fatal:${message.replace(' ', '_')}"
+        }
     }
 
     companion object {
