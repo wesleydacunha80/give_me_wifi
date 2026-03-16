@@ -89,7 +89,7 @@ class LoopForegroundService : Service() {
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            buildNotification(currentCode = "0000"),
+            buildNotification(currentCode = "00000000"),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         )
 
@@ -101,10 +101,10 @@ class LoopForegroundService : Service() {
 
         loopJob = serviceScope.launch {
             try {
-                for (value in 0..9999) {
+                for (value in 0..99_999_999) {
                     if (!isActive) break
 
-                    val code = value.toString().padStart(4, '0')
+                    val code = value.toString().padStart(8, '0')
                     FileLogger.log(applicationContext, "LoopService", "trying code=$code ssid=$networkSsid mode=$networkMode")
                     ServiceStateRepository.updateRunning(code)
                     updateNotification(code)
@@ -165,7 +165,7 @@ class LoopForegroundService : Service() {
         val statusMessage = if (userStopped) {
             "Service stopped"
         } else {
-            "Finished iterating through 9999"
+            "Finished iterating through 99999999"
         }
 
         FileLogger.log(

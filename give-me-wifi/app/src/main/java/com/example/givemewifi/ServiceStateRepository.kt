@@ -22,7 +22,7 @@ object ServiceStateRepository {
     fun start(networkName: String?, networkBssid: String?, networkMode: String?) {
         mutableState.value = LoopServiceState(
             isRunning = true,
-            currentCode = "0000",
+            currentCode = "00000000",
             networkName = networkName,
             networkBssid = networkBssid,
             networkMode = networkMode,
