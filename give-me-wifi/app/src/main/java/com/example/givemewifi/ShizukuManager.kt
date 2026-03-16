@@ -212,6 +212,49 @@ object ShizukuManager {
         }
     }
 
+    suspend fun executeDisconnect(context: Context): PrivilegedCommandResult {
+        initialize(context)
+        val currentState = state.value
+        FileLogger.log(context, "Shizuku", "execute_disconnect ready=${currentState.isReady}")
+        if (!currentState.isInstalled) {
+            return PrivilegedCommandResult(-1, "", "", "Shizuku is not installed")
+        }
+        if (!currentState.isRunning) {
+            return PrivilegedCommandResult(-1, "", "", "Shizuku is not running")
+        }
+        if (!currentState.permissionGranted) {
+            return PrivilegedCommandResult(
+                -1,
+                "",
+                "",
+                if (currentState.permissionDenied) {
+                    "Shizuku permission was denied"
+                } else {
+                    "Shizuku permission has not been granted"
+                }
+            )
+        }
+
+        return try {
+            val service = bindUserService(context.applicationContext)
+            val bundle = service.executeDisconnect()
+            FileLogger.log(
+                context,
+                "Shizuku",
+                "execute_disconnect_result exitCode=${bundle.getInt(KEY_EXIT_CODE, -1)} error=${bundle.getString(KEY_ERROR) ?: "<null>"}"
+            )
+            PrivilegedCommandResult(
+                exitCode = bundle.getInt(KEY_EXIT_CODE, -1),
+                stdout = bundle.getString(KEY_STDOUT).orEmpty(),
+                stderr = bundle.getString(KEY_STDERR).orEmpty(),
+                errorMessage = bundle.getString(KEY_ERROR)
+            )
+        } catch (t: Throwable) {
+            FileLogger.log(context, "Shizuku", "execute_disconnect_exception error=${t.message ?: t.javaClass.simpleName}")
+            PrivilegedCommandResult(-1, "", "", t.message ?: t.javaClass.simpleName)
+        }
+    }
+
     fun unbindUserService() {
         val connection = serviceConnection ?: return
         appContext?.let { FileLogger.log(it, "Shizuku", "unbind_user_service") }

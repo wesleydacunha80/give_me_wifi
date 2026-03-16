@@ -22,6 +22,16 @@ class WifiCommandUserService() : IWifiCommandService.Stub() {
         System.exit(0)
     }
 
+    override fun executeDisconnect(): Bundle {
+        serviceContext?.let {
+            FileLogger.log(it, "WifiUserService", "execute_disconnect")
+        }
+        return executeCommand(
+            command = listOf("/system/bin/cmd", "wifi", "disconnect"),
+            logPrefix = "disconnect"
+        )
+    }
+
     override fun executeConnectNetwork(ssid: String, mode: String, passphrase: String): Bundle {
         serviceContext?.let {
             FileLogger.log(
@@ -30,15 +40,15 @@ class WifiCommandUserService() : IWifiCommandService.Stub() {
                 "execute_connect ssid=$ssid mode=$mode passphrase=$passphrase"
             )
         }
+        return executeCommand(
+            command = listOf("/system/bin/cmd", "wifi", "connect-network", ssid, mode, passphrase),
+            logPrefix = "connect"
+        )
+    }
+
+    private fun executeCommand(command: List<String>, logPrefix: String): Bundle {
         return try {
-            val process = ProcessBuilder(
-                "/system/bin/cmd",
-                "wifi",
-                "connect-network",
-                ssid,
-                mode,
-                passphrase
-            ).start()
+            val process = ProcessBuilder(command).start()
 
             val stdoutCollector = StreamCollector(process.inputStream)
             val stderrCollector = StreamCollector(process.errorStream)
@@ -57,7 +67,7 @@ class WifiCommandUserService() : IWifiCommandService.Stub() {
                     FileLogger.log(
                         it,
                         "WifiUserService",
-                        "execute_result exitCode=$exitCode stdout=${stdoutCollector.output.replace('\n', '|')} stderr=${stderrCollector.output.replace('\n', '|')}"
+                        "${logPrefix}_result exitCode=$exitCode stdout=${stdoutCollector.output.replace('\n', '|')} stderr=${stderrCollector.output.replace('\n', '|')}"
                     )
                 }
                 if (exitCode != 0) {
@@ -74,7 +84,7 @@ class WifiCommandUserService() : IWifiCommandService.Stub() {
                 FileLogger.log(
                     it,
                     "WifiUserService",
-                    "execute_exception error=${t.message ?: t.javaClass.simpleName}"
+                    "${logPrefix}_exception error=${t.message ?: t.javaClass.simpleName}"
                 )
             }
             Bundle().apply {

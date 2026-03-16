@@ -108,8 +108,7 @@ class LoopForegroundService : Service() {
                     FileLogger.log(applicationContext, "LoopService", "trying code=$code ssid=$networkSsid mode=$networkMode")
                     ServiceStateRepository.updateRunning(code)
                     updateNotification(code)
-                    runShellCommand(networkSsid, networkMode, code)
-                    when (val attemptResult = awaitConnectionResult(networkSsid, code)) {
+                    when (val attemptResult = runConnectAttempt(networkSsid, networkMode, code)) {
                         ConnectionAttemptResult.Connected -> {
                             FileLogger.log(applicationContext, "LoopService", "connected code=$code ssid=$networkSsid result=success")
                             completeLoop(
@@ -281,16 +280,39 @@ class LoopForegroundService : Service() {
         }
     }
 
-    private suspend fun awaitConnectionResult(ssid: String, code: String): ConnectionAttemptResult {
+    private fun runDisconnectCommand() {
+        FileLogger.log(applicationContext, "LoopService", "disconnect_dispatch")
+        val result = runBlocking {
+            ShizukuManager.executeDisconnect(applicationContext)
+        }
+        FileLogger.log(
+            applicationContext,
+            "LoopService",
+            "disconnect_result exitCode=${result.exitCode} stdout=${sanitize(result.stdout)} stderr=${sanitize(result.stderr)} error=${sanitize(result.errorMessage)}"
+        )
+        if (!result.isSuccess) {
+            FileLogger.log(applicationContext, "LoopService", "disconnect_failed_continue=true")
+        }
+    }
+
+    private suspend fun runConnectAttempt(
+        ssid: String,
+        networkMode: String,
+        code: String
+    ): ConnectionAttemptResult {
+        return awaitConnectionResult(ssid, code) {
+            runDisconnectCommand()
+            runShellCommand(ssid, networkMode, code)
+        }
+    }
+
+    private suspend fun awaitConnectionResult(
+        ssid: String,
+        code: String,
+        onListening: () -> Unit
+    ): ConnectionAttemptResult {
         val normalizedTargetSsid = normalizeSsid(ssid)
         FileLogger.log(applicationContext, "LoopService", "await_connection code=$code targetSsid=${normalizedTargetSsid ?: "<null>"}")
-
-        currentConnectedSsid()?.let { current ->
-            if (current == normalizedTargetSsid) {
-                FileLogger.log(applicationContext, "LoopService", "already_connected code=$code currentSsid=$current")
-                return ConnectionAttemptResult.Connected
-            }
-        }
 
         val result = withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
             suspendCancellableCoroutine<ConnectionAttemptResult> { continuation ->
@@ -370,6 +392,18 @@ class LoopForegroundService : Service() {
                     filter,
                     ContextCompat.RECEIVER_NOT_EXPORTED
                 )
+                FileLogger.log(applicationContext, "LoopService", "listener_registered code=$code")
+
+                try {
+                    onListening()
+                } catch (t: Throwable) {
+                    FileLogger.log(applicationContext, "LoopService", "listener_command_error code=$code error=${t.message ?: t.javaClass.simpleName}")
+                    finishReceiver(
+                        continuation,
+                        receiver,
+                        ConnectionAttemptResult.Fatal(t.message ?: t.javaClass.simpleName)
+                    )
+                }
 
                 continuation.invokeOnCancellation {
                     FileLogger.log(applicationContext, "LoopService", "await_cancelled code=$code")
