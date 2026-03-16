@@ -9,7 +9,9 @@ data class LoopServiceState(
     val currentCode: String? = null,
     val networkName: String? = null,
     val networkBssid: String? = null,
-    val statusMessage: String = "Service is idle"
+    val networkMode: String? = null,
+    val statusMessage: String = "Service is idle",
+    val lastError: String? = null
 )
 
 object ServiceStateRepository {
@@ -17,29 +19,33 @@ object ServiceStateRepository {
     private val mutableState = MutableStateFlow(LoopServiceState())
     val state: StateFlow<LoopServiceState> = mutableState.asStateFlow()
 
-    fun start(networkName: String?, networkBssid: String?) {
+    fun start(networkName: String?, networkBssid: String?, networkMode: String?) {
         mutableState.value = LoopServiceState(
             isRunning = true,
             currentCode = "0000",
             networkName = networkName,
             networkBssid = networkBssid,
-            statusMessage = "Service is running"
+            networkMode = networkMode,
+            statusMessage = "Service is running",
+            lastError = null
         )
     }
 
-    fun updateRunning(code: String) {
+    fun updateRunning(code: String, statusMessage: String = "Service is running") {
         mutableState.value = mutableState.value.copy(
             isRunning = true,
             currentCode = code,
-            statusMessage = "Service is running"
+            statusMessage = statusMessage,
+            lastError = null
         )
     }
 
-    fun stop(lastCode: String?, statusMessage: String) {
+    fun stop(lastCode: String?, statusMessage: String, lastError: String? = null) {
         mutableState.value = mutableState.value.copy(
             isRunning = false,
             currentCode = lastCode,
-            statusMessage = statusMessage
+            statusMessage = statusMessage,
+            lastError = lastError
         )
     }
 }

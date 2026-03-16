@@ -1,0 +1,270 @@
+package com.example.givemewifi
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import rikka.shizuku.Shizuku
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class ShizukuState(
+    val isInstalled: Boolean = false,
+    val isRunning: Boolean = false,
+    val permissionGranted: Boolean = false,
+    val permissionDenied: Boolean = false,
+    val backendLabel: String? = null,
+    val statusMessage: String = "Shizuku is unavailable"
+) {
+    val isReady: Boolean
+        get() = isRunning && permissionGranted
+}
+
+data class PrivilegedCommandResult(
+    val exitCode: Int,
+    val stdout: String,
+    val stderr: String,
+    val errorMessage: String?
+) {
+    val isSuccess: Boolean
+        get() = exitCode == 0 && errorMessage.isNullOrBlank()
+
+    val bestMessage: String?
+        get() = errorMessage?.takeIf { it.isNotBlank() }
+            ?: stderr.takeIf { it.isNotBlank() }
+            ?: stdout.takeIf { it.isNotBlank() }
+}
+
+object ShizukuManager {
+
+    private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+    private const val REQUEST_PERMISSION_CODE = 9001
+
+    private val mutableState = MutableStateFlow(ShizukuState())
+    val state: StateFlow<ShizukuState> = mutableState.asStateFlow()
+
+    private var appContext: Context? = null
+    private var initialized = false
+    private var wifiCommandService: IWifiCommandService? = null
+    private var serviceConnection: ServiceConnection? = null
+
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        refreshState()
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        wifiCommandService = null
+        serviceConnection = null
+        refreshState()
+    }
+
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
+        if (requestCode == REQUEST_PERMISSION_CODE) {
+            refreshState()
+        }
+    }
+
+    fun initialize(context: Context) {
+        appContext = context.applicationContext
+        if (initialized) {
+            refreshState()
+            return
+        }
+
+        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+        Shizuku.addBinderDeadListener(binderDeadListener)
+        Shizuku.addRequestPermissionResultListener(permissionListener)
+        initialized = true
+        refreshState()
+    }
+
+    fun refreshState() {
+        val context = appContext ?: return
+        val installed = isShizukuInstalled(context)
+        val running = installed && runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        val permissionGranted = running && runCatching {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        val permissionDenied = running && !permissionGranted && runCatching {
+            Shizuku.shouldShowRequestPermissionRationale()
+        }.getOrDefault(false)
+        val backendLabel = if (running) {
+            when (runCatching { Shizuku.getUid() }.getOrNull()) {
+                0 -> "root"
+                2000 -> "adb shell"
+                else -> null
+            }
+        } else {
+            null
+        }
+
+        mutableState.value = ShizukuState(
+            isInstalled = installed,
+            isRunning = running,
+            permissionGranted = permissionGranted,
+            permissionDenied = permissionDenied,
+            backendLabel = backendLabel,
+            statusMessage = when {
+                !installed -> "Shizuku is not installed"
+                !running -> "Shizuku is installed but not running"
+                permissionGranted -> "Shizuku is ready"
+                permissionDenied -> "Shizuku permission was denied"
+                else -> "Shizuku permission is required"
+            }
+        )
+    }
+
+    fun requestPermission() {
+        if (!state.value.isRunning || state.value.permissionGranted) {
+            return
+        }
+        Shizuku.requestPermission(REQUEST_PERMISSION_CODE)
+    }
+
+    suspend fun executeConnectNetwork(
+        context: Context,
+        ssid: String,
+        networkMode: String,
+        passphrase: String
+    ): PrivilegedCommandResult {
+        initialize(context)
+        val currentState = state.value
+        if (!currentState.isInstalled) {
+            return PrivilegedCommandResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = "",
+                errorMessage = "Shizuku is not installed"
+            )
+        }
+        if (!currentState.isRunning) {
+            return PrivilegedCommandResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = "",
+                errorMessage = "Shizuku is not running"
+            )
+        }
+        if (!currentState.permissionGranted) {
+            return PrivilegedCommandResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = "",
+                errorMessage = if (currentState.permissionDenied) {
+                    "Shizuku permission was denied"
+                } else {
+                    "Shizuku permission has not been granted"
+                }
+            )
+        }
+
+        return try {
+            val service = bindUserService(context.applicationContext)
+            val bundle = service.executeConnectNetwork(ssid, networkMode, passphrase)
+            PrivilegedCommandResult(
+                exitCode = bundle.getInt(KEY_EXIT_CODE, -1),
+                stdout = bundle.getString(KEY_STDOUT).orEmpty(),
+                stderr = bundle.getString(KEY_STDERR).orEmpty(),
+                errorMessage = bundle.getString(KEY_ERROR)
+            )
+        } catch (t: Throwable) {
+            PrivilegedCommandResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = "",
+                errorMessage = t.message ?: t.javaClass.simpleName
+            )
+        }
+    }
+
+    fun unbindUserService() {
+        val connection = serviceConnection ?: return
+        runCatching {
+            Shizuku.unbindUserService(createUserServiceArgs(), connection, true)
+        }
+        wifiCommandService = null
+        serviceConnection = null
+    }
+
+    private suspend fun bindUserService(context: Context): IWifiCommandService {
+        wifiCommandService?.let { return it }
+
+        return withContext(Dispatchers.Main.immediate) {
+            wifiCommandService?.let { return@withContext it }
+
+            suspendCancellableCoroutine<IWifiCommandService> { continuation ->
+                val connection = object : ServiceConnection {
+                    override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                        val binder = IWifiCommandService.Stub.asInterface(service)
+                        wifiCommandService = binder
+                        serviceConnection = this
+                        if (continuation.isActive) {
+                            continuation.resume(binder)
+                        }
+                    }
+
+                    override fun onServiceDisconnected(name: ComponentName) {
+                        wifiCommandService = null
+                        serviceConnection = null
+                    }
+                }
+
+                serviceConnection = connection
+                try {
+                    Shizuku.bindUserService(createUserServiceArgs(context), connection)
+                } catch (t: Throwable) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(t)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createUserServiceArgs(context: Context? = appContext): Shizuku.UserServiceArgs {
+        val packageName = context?.packageName ?: "com.example.givemewifi"
+        val isDebuggable = context?.applicationInfo?.let {
+            (it.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        } ?: false
+        return Shizuku.UserServiceArgs(
+            ComponentName(packageName, WifiCommandUserService::class.java.name)
+        )
+            .daemon(false)
+            .tag("wifi_command_service")
+            .processNameSuffix("wifi_command")
+            .debuggable(isDebuggable)
+            .version(1)
+    }
+
+    private fun isShizukuInstalled(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    SHIZUKU_PACKAGE,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0)
+            }
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
+    const val KEY_EXIT_CODE = "exit_code"
+    const val KEY_STDOUT = "stdout"
+    const val KEY_STDERR = "stderr"
+    const val KEY_ERROR = "error"
+}

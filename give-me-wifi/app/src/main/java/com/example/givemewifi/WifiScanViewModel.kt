@@ -16,12 +16,19 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 
+enum class WifiSecurityMode(val shellValue: String, val label: String) {
+    Wpa2("wpa2", "WPA2"),
+    Wpa3("wpa3", "WPA3")
+}
+
 data class WifiNetwork(
+    val rawSsid: String,
     val displayName: String,
     val bssid: String,
     val capabilities: String,
     val level: Int,
-    val frequency: Int
+    val frequency: Int,
+    val securityMode: WifiSecurityMode?
 ) {
     val signalDescription: String
         get() = when {
@@ -30,6 +37,12 @@ data class WifiNetwork(
             level >= -75 -> "Fair (${level} dBm)"
             else -> "Weak (${level} dBm)"
         }
+
+    val securityModeLabel: String
+        get() = securityMode?.label ?: "Unsupported"
+
+    val supportsServiceLoop: Boolean
+        get() = rawSsid.isNotBlank() && securityMode != null
 }
 
 data class WifiScanUiState(
@@ -143,20 +156,25 @@ class WifiScanViewModel(application: Application) : AndroidViewModel(application
 
     @SuppressLint("MissingPermission")
     private fun ScanResult.toWifiNetwork(): WifiNetwork {
-        val name = ssidOrFallback(this)
+        val rawSsid = SSID?.trim().orEmpty()
         return WifiNetwork(
-            displayName = name,
+            rawSsid = rawSsid,
+            displayName = rawSsid.ifBlank { "(hidden network)" },
             bssid = BSSID ?: "Unknown BSSID",
             capabilities = capabilities.ifBlank { "Open" },
             level = level,
-            frequency = frequency
+            frequency = frequency,
+            securityMode = capabilities.toSecurityMode()
         )
     }
 
-    @Suppress("DEPRECATION")
-    private fun ssidOrFallback(scanResult: ScanResult): String {
-        val ssid = scanResult.SSID?.trim().orEmpty()
-        return if (ssid.isBlank()) "(hidden network)" else ssid
+    private fun String.toSecurityMode(): WifiSecurityMode? {
+        val normalized = uppercase()
+        return when {
+            "SAE" in normalized -> WifiSecurityMode.Wpa3
+            "PSK" in normalized -> WifiSecurityMode.Wpa2
+            else -> null
+        }
     }
 
     private fun isLocationEnabled(): Boolean {

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,11 +66,12 @@ class MainActivity : ComponentActivity() {
 
     private val wifiScanViewModel: WifiScanViewModel by viewModels()
     private var requestedScreen by mutableStateOf<AppScreen?>(null)
-    private var pendingServiceStartNetwork: WifiNetwork? = null
+    private var pendingServiceStartNetwork by mutableStateOf<WifiNetwork?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        ShizukuManager.initialize(applicationContext)
         requestedScreen = requestedScreenFromIntent(intent)
 
         val permissionLauncher = registerForActivityResult(
@@ -84,15 +86,30 @@ class MainActivity : ComponentActivity() {
         val notificationPermissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) { granted ->
-            val network = pendingServiceStartNetwork
-            pendingServiceStartNetwork = null
-            if (granted && network != null) {
-                startLoopService(network)
+            if (granted) {
+                continuePendingServiceStart()
+            } else {
+                pendingServiceStartNetwork = null
             }
         }
 
         setContent {
             val serviceState by ServiceStateRepository.state.collectAsStateWithLifecycle()
+            val shizukuState by ShizukuManager.state.collectAsStateWithLifecycle()
+
+            LaunchedEffect(
+                shizukuState.isReady,
+                shizukuState.permissionDenied,
+                pendingServiceStartNetwork
+            ) {
+                if (
+                    pendingServiceStartNetwork != null &&
+                    hasNotificationPermission() &&
+                    (shizukuState.isReady || shizukuState.permissionDenied)
+                ) {
+                    continuePendingServiceStart()
+                }
+            }
 
             GiveMeWifiTheme {
                 Surface(
@@ -129,11 +146,11 @@ class MainActivity : ComponentActivity() {
                             startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                         },
                         onStartLoop = { network ->
-                            if (hasNotificationPermission()) {
-                                startLoopService(network)
-                            } else {
-                                pendingServiceStartNetwork = network
+                            pendingServiceStartNetwork = network
+                            if (!hasNotificationPermission()) {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                continuePendingServiceStart()
                             }
                         },
                         onStopLoop = {
@@ -171,15 +188,55 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startLoopService(network: WifiNetwork) {
+        val securityMode = network.securityMode ?: return
         startForegroundService(
             this,
             Intent(this, LoopForegroundService::class.java).apply {
                 action = LoopForegroundService.ACTION_START
                 putExtra(LoopForegroundService.EXTRA_NETWORK_NAME, network.displayName)
+                putExtra(LoopForegroundService.EXTRA_NETWORK_SSID, network.rawSsid)
                 putExtra(LoopForegroundService.EXTRA_NETWORK_BSSID, network.bssid)
+                putExtra(LoopForegroundService.EXTRA_NETWORK_MODE, securityMode.shellValue)
             }
         )
         requestedScreen = AppScreen.ServiceStatus
+    }
+
+    private fun continuePendingServiceStart() {
+        val network = pendingServiceStartNetwork ?: return
+        val shizukuState = ShizukuManager.state.value
+
+        when {
+            !hasNotificationPermission() -> Unit
+            shizukuState.isReady -> {
+                startLoopService(network)
+                pendingServiceStartNetwork = null
+            }
+
+            !shizukuState.isInstalled || !shizukuState.isRunning -> {
+                ServiceStateRepository.stop(
+                    lastCode = null,
+                    statusMessage = "Service could not start.",
+                    lastError = shizukuState.statusMessage
+                )
+                requestedScreen = AppScreen.ServiceStatus
+                pendingServiceStartNetwork = null
+            }
+
+            shizukuState.permissionDenied -> {
+                ServiceStateRepository.stop(
+                    lastCode = null,
+                    statusMessage = "Service could not start.",
+                    lastError = "Grant Shizuku permission in the Shizuku app and try again."
+                )
+                requestedScreen = AppScreen.ServiceStatus
+                pendingServiceStartNetwork = null
+            }
+
+            else -> {
+                ShizukuManager.requestPermission()
+            }
+        }
     }
 
     private fun requestedScreenFromIntent(intent: Intent?): AppScreen? {
@@ -224,6 +281,16 @@ private fun GiveMeWifiApp(
         if (requestedScreen != null) {
             currentScreen = requestedScreen
             onNavigationRequestHandled()
+        }
+    }
+
+    LaunchedEffect(serviceState.isRunning, requestedScreen, currentScreen) {
+        if (
+            requestedScreen == null &&
+            serviceState.isRunning &&
+            currentScreen == AppScreen.Home
+        ) {
+            currentScreen = AppScreen.ServiceStatus
         }
     }
 
@@ -580,6 +647,8 @@ private fun NetworkDetailsScreen(
     onStart: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showUnsupportedDialog by rememberSaveable { mutableStateOf(false) }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
@@ -614,19 +683,39 @@ private fun NetworkDetailsScreen(
                 )
 
                 NetworkInfoCard(label = "Security", value = network.capabilities)
+                NetworkInfoCard(label = "Mode", value = network.securityModeLabel)
                 NetworkInfoCard(label = "Signal", value = network.signalDescription)
                 NetworkInfoCard(label = "Frequency", value = "${network.frequency} MHz")
                 NetworkInfoCard(label = "BSSID", value = network.bssid)
             }
 
             Button(
-                onClick = onStart,
+                onClick = {
+                    if (network.supportsServiceLoop) {
+                        onStart()
+                    } else {
+                        showUnsupportedDialog = true
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Text("Start!")
             }
         }
+    }
+
+    if (showUnsupportedDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnsupportedDialog = false },
+            title = { Text("Unsupported Network") },
+            text = { Text("Only WPA2 and WPA3 networks are supported.") },
+            confirmButton = {
+                TextButton(onClick = { showUnsupportedDialog = false }) {
+                    Text("OK")
+                }
+            }
+        )
     }
 }
 
@@ -683,10 +772,18 @@ private fun ServiceStatusScreen(
                     NetworkInfoCard(label = "BSSID", value = it)
                 }
 
+                serviceState.networkMode?.let {
+                    NetworkInfoCard(label = "Mode", value = it.uppercase())
+                }
+
                 NetworkInfoCard(
                     label = "Current code",
                     value = serviceState.currentCode ?: "----"
                 )
+
+                serviceState.lastError?.let {
+                    NetworkInfoCard(label = "Last error", value = it)
+                }
             }
 
             if (serviceState.isRunning) {
@@ -733,18 +830,22 @@ private fun GiveMeWifiPreview() {
                 isLocationEnabled = true,
                 networks = listOf(
                     WifiNetwork(
+                        rawSsid = "Office Guest",
                         displayName = "Office Guest",
                         bssid = "28:6D:97:2A:11:09",
                         capabilities = "WPA2-PSK-CCMP",
                         level = -54,
-                        frequency = 5180
+                        frequency = 5180,
+                        securityMode = WifiSecurityMode.Wpa2
                     ),
                     WifiNetwork(
+                        rawSsid = "",
                         displayName = "(hidden network)",
                         bssid = "90:AF:3B:80:4E:33",
                         capabilities = "Open",
                         level = -71,
-                        frequency = 2412
+                        frequency = 2412,
+                        securityMode = null
                     )
                 )
             )
