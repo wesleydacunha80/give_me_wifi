@@ -1,45 +1,186 @@
 package com.example.givemewifi
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.givemewifi.ui.theme.GiveMeWifiTheme
 
 class MainActivity : ComponentActivity() {
+
+    private val wifiScanViewModel: WifiScanViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val permissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            wifiScanViewModel.setLocationPermission(granted)
+            if (granted) {
+                wifiScanViewModel.scanNearby()
+            }
+        }
+
         setContent {
             GiveMeWifiTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    GiveMeWifiApp()
+                    GiveMeWifiApp(
+                        uiState = wifiScanViewModel.uiState,
+                        onRefreshDeviceState = {
+                            wifiScanViewModel.refreshDeviceState(
+                                hasFineLocationPermission = hasFineLocationPermission()
+                            )
+                        },
+                        onStartScan = {
+                            if (hasFineLocationPermission()) {
+                                wifiScanViewModel.setLocationPermission(true)
+                                wifiScanViewModel.scanNearby()
+                            } else {
+                                permissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                            }
+                        },
+                        onOpenAppSettings = {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", packageName, null)
+                                )
+                            )
+                        },
+                        onOpenLocationSettings = {
+                            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        }
+                    )
                 }
             }
+        }
+    }
+
+    private fun hasFineLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private enum class AppScreen {
+    Home,
+    NearbyNetworks
+}
+
+@Composable
+private fun GiveMeWifiApp(
+    uiState: WifiScanUiState,
+    onRefreshDeviceState: () -> Unit,
+    onStartScan: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var currentScreen by rememberSaveable { mutableStateOf(AppScreen.Home) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, onRefreshDeviceState) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefreshDeviceState()
+            }
+        }
+
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onRefreshDeviceState()
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    when (currentScreen) {
+        AppScreen.Home -> HomeScreen(
+            modifier = modifier,
+            onScanNearby = {
+                currentScreen = AppScreen.NearbyNetworks
+                onStartScan()
+            }
+        )
+
+        AppScreen.NearbyNetworks -> {
+            BackHandler {
+                currentScreen = AppScreen.Home
+            }
+
+            NearbyNetworksScreen(
+                uiState = uiState,
+                onBack = { currentScreen = AppScreen.Home },
+                onScanAgain = onStartScan,
+                onOpenAppSettings = onOpenAppSettings,
+                onOpenLocationSettings = onOpenLocationSettings,
+                modifier = modifier
+            )
         }
     }
 }
 
 @Composable
-fun GiveMeWifiApp(modifier: Modifier = Modifier) {
+private fun HomeScreen(
+    onScanNearby: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -56,17 +197,231 @@ fun GiveMeWifiApp(modifier: Modifier = Modifier) {
             textAlign = TextAlign.Center
         )
         Text(
-            text = "A simple Compose starter app, ready to open in Android Studio.",
+            text = "Scan for nearby wireless networks and inspect the access points around you.",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 12.dp, bottom = 24.dp)
         )
         Button(
-            onClick = { },
+            onClick = onScanNearby,
             shape = RoundedCornerShape(16.dp)
         ) {
             Text(text = "Scan Nearby")
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NearbyNetworksScreen(
+    uiState: WifiScanUiState,
+    onBack: () -> Unit,
+    onScanAgain: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = { Text("Nearby Networks") },
+                navigationIcon = {
+                    TextButton(onClick = onBack) {
+                        Text("Back")
+                    }
+                }
+            )
+        }
+    ) { paddingValues ->
+        when {
+            !uiState.hasLocationPermission -> EmptyState(
+                title = "Location permission needed",
+                message = "Android requires location permission to read nearby Wi-Fi scan results.",
+                primaryActionLabel = "Allow Access",
+                onPrimaryAction = onScanAgain,
+                secondaryActionLabel = "Open Settings",
+                onSecondaryAction = onOpenAppSettings,
+                paddingValues = paddingValues
+            )
+
+            !uiState.isLocationEnabled -> EmptyState(
+                title = "Turn on location services",
+                message = "Wi-Fi scan results stay empty until device location services are enabled.",
+                primaryActionLabel = "Open Location Settings",
+                onPrimaryAction = onOpenLocationSettings,
+                secondaryActionLabel = "Try Again",
+                onSecondaryAction = onScanAgain,
+                paddingValues = paddingValues
+            )
+
+            uiState.isScanning && uiState.networks.isEmpty() -> LoadingState(paddingValues = paddingValues)
+
+            uiState.networks.isEmpty() -> EmptyState(
+                title = "No networks found",
+                message = uiState.statusMessage ?: "No nearby access points are visible right now.",
+                primaryActionLabel = "Scan Again",
+                onPrimaryAction = onScanAgain,
+                paddingValues = paddingValues
+            )
+
+            else -> NetworksList(
+                uiState = uiState,
+                onScanAgain = onScanAgain,
+                paddingValues = paddingValues
+            )
+        }
+    }
+}
+
+@Composable
+private fun LoadingState(paddingValues: PaddingValues) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(paddingValues)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            CircularProgressIndicator()
+            Text(
+                text = "Scanning for nearby Wi-Fi...",
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(top = 16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(
+    title: String,
+    message: String,
+    primaryActionLabel: String,
+    onPrimaryAction: () -> Unit,
+    paddingValues: PaddingValues,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(paddingValues)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 12.dp, bottom = 24.dp)
+            )
+            Button(onClick = onPrimaryAction) {
+                Text(primaryActionLabel)
+            }
+            if (secondaryActionLabel != null && onSecondaryAction != null) {
+                OutlinedButton(
+                    onClick = onSecondaryAction,
+                    modifier = Modifier.padding(top = 12.dp)
+                ) {
+                    Text(secondaryActionLabel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworksList(
+    uiState: WifiScanUiState,
+    onScanAgain: () -> Unit,
+    paddingValues: PaddingValues
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(paddingValues),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${uiState.networks.size} access points nearby",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (uiState.statusMessage != null) {
+                        Text(
+                            text = uiState.statusMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.padding(horizontal = 8.dp))
+                OutlinedButton(onClick = onScanAgain) {
+                    Text(if (uiState.isScanning) "Scanning..." else "Scan Again")
+                }
+            }
+        }
+
+        items(uiState.networks, key = { it.bssid }) { network ->
+            NetworkCard(network = network)
+        }
+    }
+}
+
+@Composable
+private fun NetworkCard(
+    network: WifiNetwork,
+    modifier: Modifier = Modifier
+) {
+    Card(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = network.displayName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = network.capabilities,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Text(
+                text = "Signal ${network.signalDescription}  •  ${network.frequency} MHz",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 12.dp)
+            )
+            Text(
+                text = network.bssid,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
         }
     }
 }
@@ -75,6 +430,35 @@ fun GiveMeWifiApp(modifier: Modifier = Modifier) {
 @Composable
 private fun GiveMeWifiPreview() {
     GiveMeWifiTheme {
-        GiveMeWifiApp()
+        val previewState = remember {
+            WifiScanUiState(
+                hasLocationPermission = true,
+                isLocationEnabled = true,
+                networks = listOf(
+                    WifiNetwork(
+                        displayName = "Office Guest",
+                        bssid = "28:6D:97:2A:11:09",
+                        capabilities = "WPA2-PSK-CCMP",
+                        level = -54,
+                        frequency = 5180
+                    ),
+                    WifiNetwork(
+                        displayName = "(hidden network)",
+                        bssid = "90:AF:3B:80:4E:33",
+                        capabilities = "Open",
+                        level = -71,
+                        frequency = 2412
+                    )
+                )
+            )
+        }
+
+        NearbyNetworksScreen(
+            uiState = previewState,
+            onBack = {},
+            onScanAgain = {},
+            onOpenAppSettings = {},
+            onOpenLocationSettings = {}
+        )
     }
 }
