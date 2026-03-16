@@ -12,15 +12,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -120,7 +122,8 @@ class MainActivity : ComponentActivity() {
 
 private enum class AppScreen {
     Home,
-    NearbyNetworks
+    NearbyNetworks,
+    NetworkDetails
 }
 
 @Composable
@@ -133,6 +136,7 @@ private fun GiveMeWifiApp(
     modifier: Modifier = Modifier
 ) {
     var currentScreen by rememberSaveable { mutableStateOf(AppScreen.Home) }
+    var selectedNetwork by remember { mutableStateOf<WifiNetwork?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, onRefreshDeviceState) {
@@ -168,10 +172,29 @@ private fun GiveMeWifiApp(
                 uiState = uiState,
                 onBack = { currentScreen = AppScreen.Home },
                 onScanAgain = onStartScan,
+                onSelectNetwork = { network ->
+                    selectedNetwork = network
+                    currentScreen = AppScreen.NetworkDetails
+                },
                 onOpenAppSettings = onOpenAppSettings,
                 onOpenLocationSettings = onOpenLocationSettings,
                 modifier = modifier
             )
+        }
+
+        AppScreen.NetworkDetails -> {
+            BackHandler {
+                currentScreen = AppScreen.NearbyNetworks
+            }
+
+            selectedNetwork?.let { network ->
+                NetworkDetailsScreen(
+                    network = network,
+                    onBack = { currentScreen = AppScreen.NearbyNetworks },
+                    onStart = {},
+                    modifier = modifier
+                )
+            }
         }
     }
 }
@@ -218,6 +241,7 @@ private fun NearbyNetworksScreen(
     uiState: WifiScanUiState,
     onBack: () -> Unit,
     onScanAgain: () -> Unit,
+    onSelectNetwork: (WifiNetwork) -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenLocationSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -269,6 +293,7 @@ private fun NearbyNetworksScreen(
             else -> NetworksList(
                 uiState = uiState,
                 onScanAgain = onScanAgain,
+                onSelectNetwork = onSelectNetwork,
                 paddingValues = paddingValues
             )
         }
@@ -350,6 +375,7 @@ private fun EmptyState(
 private fun NetworksList(
     uiState: WifiScanUiState,
     onScanAgain: () -> Unit,
+    onSelectNetwork: (WifiNetwork) -> Unit,
     paddingValues: PaddingValues
 ) {
     LazyColumn(
@@ -388,7 +414,10 @@ private fun NetworksList(
         }
 
         items(uiState.networks, key = { it.bssid }) { network ->
-            NetworkCard(network = network)
+            NetworkCard(
+                network = network,
+                onClick = { onSelectNetwork(network) }
+            )
         }
     }
 }
@@ -396,9 +425,14 @@ private fun NetworksList(
 @Composable
 private fun NetworkCard(
     network: WifiNetwork,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(modifier = modifier.fillMaxWidth()) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = network.displayName,
@@ -421,6 +455,86 @@ private fun NetworkCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NetworkDetailsScreen(
+    network: WifiNetwork,
+    onBack: () -> Unit,
+    onStart: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = { Text("Network Details") },
+                navigationIcon = {
+                    TextButton(onClick = onBack) {
+                        Text("Back")
+                    }
+                }
+            )
+        },
+        contentWindowInsets = WindowInsets.navigationBars
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(
+                    text = network.displayName,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Review this access point before continuing.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                NetworkInfoCard(label = "Security", value = network.capabilities)
+                NetworkInfoCard(label = "Signal", value = network.signalDescription)
+                NetworkInfoCard(label = "Frequency", value = "${network.frequency} MHz")
+                NetworkInfoCard(label = "BSSID", value = network.bssid)
+            }
+
+            Button(
+                onClick = onStart,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text("Start!")
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkInfoCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Card(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 6.dp)
             )
         }
     }
@@ -457,6 +571,7 @@ private fun GiveMeWifiPreview() {
             uiState = previewState,
             onBack = {},
             onScanAgain = {},
+            onSelectNetwork = {},
             onOpenAppSettings = {},
             onOpenLocationSettings = {}
         )
