@@ -398,16 +398,10 @@ private fun HomeScreen(
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
-        Text(
-            text = "Scan for nearby wireless networks and inspect the access points around you.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 12.dp, bottom = 24.dp)
-        )
         Button(
             onClick = onScanNearby,
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.padding(top = 24.dp)
         ) {
             Text(text = "Scan Nearby")
         }
