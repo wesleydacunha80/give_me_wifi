@@ -23,6 +23,7 @@ data class ShizukuState(
     val isRunning: Boolean = false,
     val permissionGranted: Boolean = false,
     val permissionDenied: Boolean = false,
+    val backendUid: Int? = null,
     val backendLabel: String? = null,
     val statusMessage: String = "Shizuku is unavailable"
 ) {
@@ -103,8 +104,13 @@ object ShizukuManager {
         val permissionDenied = running && !permissionGranted && runCatching {
             Shizuku.shouldShowRequestPermissionRationale()
         }.getOrDefault(false)
+        val backendUid = if (running) {
+            runCatching { Shizuku.getUid() }.getOrNull()
+        } else {
+            null
+        }
         val backendLabel = if (running) {
-            when (runCatching { Shizuku.getUid() }.getOrNull()) {
+            when (backendUid) {
                 0 -> "root"
                 2000 -> "adb shell"
                 else -> null
@@ -118,6 +124,7 @@ object ShizukuManager {
             isRunning = running,
             permissionGranted = permissionGranted,
             permissionDenied = permissionDenied,
+            backendUid = backendUid,
             backendLabel = backendLabel,
             statusMessage = when {
                 !installed -> "Shizuku is not installed"
@@ -131,7 +138,7 @@ object ShizukuManager {
             FileLogger.log(
                 it,
                 "Shizuku",
-                "state installed=$installed running=$running permissionGranted=$permissionGranted permissionDenied=$permissionDenied backend=${backendLabel ?: "<null>"}"
+                "state installed=$installed running=$running permissionGranted=$permissionGranted permissionDenied=$permissionDenied backendUid=${backendUid ?: -1} backend=${backendLabel ?: "<null>"}"
             )
         }
     }
