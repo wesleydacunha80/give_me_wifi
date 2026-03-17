@@ -414,7 +414,7 @@ class LoopForegroundService : Service() {
 
                 continuation.invokeOnCancellation {
                     FileLogger.log(applicationContext, "LoopService", "await_cancelled code=$code")
-                    runCatching { unregisterReceiver(receiver) }
+                    unregisterLoopReceiver(receiver, code, "cancellation")
                 }
             }
         }
@@ -431,9 +431,31 @@ class LoopForegroundService : Service() {
         receiver: BroadcastReceiver,
         result: ConnectionAttemptResult
     ) {
-        runCatching { unregisterReceiver(receiver) }
+        unregisterLoopReceiver(receiver, null, "finish")
         if (continuation.isActive) {
             continuation.resume(result)
+        }
+    }
+
+    private fun unregisterLoopReceiver(
+        receiver: BroadcastReceiver,
+        code: String?,
+        reason: String
+    ) {
+        runCatching {
+            applicationContext.unregisterReceiver(receiver)
+        }.onSuccess {
+            FileLogger.log(
+                applicationContext,
+                "LoopService",
+                "listener_unregistered reason=$reason code=${code ?: "<unknown>"}"
+            )
+        }.onFailure {
+            FileLogger.log(
+                applicationContext,
+                "LoopService",
+                "listener_unregister_failed reason=$reason code=${code ?: "<unknown>"} error=${it.message ?: it.javaClass.simpleName}"
+            )
         }
     }
 
