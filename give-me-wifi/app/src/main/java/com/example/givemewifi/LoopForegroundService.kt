@@ -27,7 +27,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -38,6 +37,9 @@ class LoopForegroundService : Service() {
     private var loopJob: Job? = null
     private val wifiManager by lazy {
         applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    }
+    private val hiddenWifiConnector by lazy {
+        HiddenWifiConnector(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -73,6 +75,18 @@ class LoopForegroundService : Service() {
             "LoopService",
             "start intentReceived=true ssid=${networkSsid ?: "<null>"} bssid=${networkBssid ?: "<null>"} mode=${networkMode ?: "<null>"}"
         )
+        hiddenWifiConnector.logEnvironment()
+
+        ShizukuManager.hiddenWifiSupportError(applicationContext)?.let { supportError ->
+            FileLogger.log(applicationContext, "LoopService", "start_failed hidden_wifi_support_error=$supportError")
+            ServiceStateRepository.stop(
+                lastCode = null,
+                statusMessage = "Service could not start.",
+                lastError = supportError
+            )
+            stopSelf()
+            return
+        }
 
         if (networkSsid.isNullOrBlank() || networkMode.isNullOrBlank()) {
             FileLogger.log(applicationContext, "LoopService", "start_failed missing_ssid_or_mode")
@@ -108,7 +122,7 @@ class LoopForegroundService : Service() {
                     FileLogger.log(applicationContext, "LoopService", "trying code=$code ssid=$networkSsid mode=$networkMode")
                     ServiceStateRepository.updateRunning(code)
                     updateNotification(code)
-                    when (val attemptResult = runConnectAttempt(networkSsid, networkMode, code)) {
+                    when (val attemptResult = runConnectAttempt(networkSsid, networkBssid, networkMode, code)) {
                         ConnectionAttemptResult.Connected -> {
                             FileLogger.log(applicationContext, "LoopService", "connected code=$code ssid=$networkSsid result=success")
                             completeLoop(
@@ -148,11 +162,11 @@ class LoopForegroundService : Service() {
                 throw cancelled
             } catch (t: Throwable) {
                 val errorMessage = t.message?.takeIf { it.isNotBlank() }
-                    ?: "Unknown shell command failure"
+                    ?: "Unknown hidden Wi-Fi failure"
                 FileLogger.log(applicationContext, "LoopService", "command_failure currentCode=${ServiceStateRepository.state.value.currentCode} error=$errorMessage")
                 ServiceStateRepository.stop(
                     lastCode = ServiceStateRepository.state.value.currentCode,
-                    statusMessage = "Service stopped after a command failure.",
+                    statusMessage = "Service stopped after a hidden Wi-Fi failure.",
                     lastError = errorMessage
                 )
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -256,53 +270,46 @@ class LoopForegroundService : Service() {
         notificationManager.createNotificationChannel(channel)
     }
 
-    private fun runShellCommand(ssid: String, networkMode: String, code: String) {
-        FileLogger.log(applicationContext, "LoopService", "command_dispatch code=$code ssid=$ssid mode=$networkMode")
-        val result = runBlocking {
-            ShizukuManager.executeConnectNetwork(
-                context = applicationContext,
-                ssid = ssid,
-                networkMode = networkMode,
-                passphrase = code
-            )
-        }
-
-        FileLogger.log(
-            applicationContext,
-            "LoopService",
-            "command_result code=$code exitCode=${result.exitCode} stdout=${sanitize(result.stdout)} stderr=${sanitize(result.stderr)} error=${sanitize(result.errorMessage)}"
-        )
-
-        if (!result.isSuccess) {
-            throw IllegalStateException(
-                result.bestMessage ?: "Shizuku command failed without details"
-            )
-        }
-    }
-
     private fun runDisconnectCommand() {
         FileLogger.log(applicationContext, "LoopService", "disconnect_dispatch")
-        val result = runBlocking {
-            ShizukuManager.executeDisconnect(applicationContext)
-        }
+        val result = hiddenWifiConnector.disconnectBestEffort()
         FileLogger.log(
             applicationContext,
             "LoopService",
-            "disconnect_result exitCode=${result.exitCode} stdout=${sanitize(result.stdout)} stderr=${sanitize(result.stderr)} error=${sanitize(result.errorMessage)}"
+            "disconnect_result success=${result.success} stage=${result.stage} details=${sanitize(result.details)} callbackCode=${result.callbackCode ?: -1} callbackDetails=${sanitize(result.callbackDetails)}"
         )
-        if (!result.isSuccess) {
+        if (!result.success) {
             FileLogger.log(applicationContext, "LoopService", "disconnect_failed_continue=true")
         }
     }
 
     private suspend fun runConnectAttempt(
         ssid: String,
+        bssid: String?,
         networkMode: String,
         code: String
     ): ConnectionAttemptResult {
         return awaitConnectionResult(ssid, code) {
             runDisconnectCommand()
-            runShellCommand(ssid, networkMode, code)
+            runHiddenWifiConnect(ssid, bssid, networkMode, code)
+        }
+    }
+
+    private fun runHiddenWifiConnect(ssid: String, bssid: String?, networkMode: String, code: String) {
+        FileLogger.log(applicationContext, "LoopService", "hidden_connect_dispatch code=$code ssid=$ssid mode=$networkMode bssid=${bssid ?: "<null>"}")
+        val result = hiddenWifiConnector.connect(
+            ssid = ssid,
+            bssid = bssid,
+            securityMode = networkMode,
+            passphrase = code
+        )
+        FileLogger.log(
+            applicationContext,
+            "LoopService",
+            "hidden_connect_result code=$code success=${result.success} stage=${result.stage} details=${sanitize(result.details)} callbackCode=${result.callbackCode ?: -1} callbackDetails=${sanitize(result.callbackDetails)}"
+        )
+        if (!result.success) {
+            throw IllegalStateException(result.details)
         }
     }
 
@@ -462,7 +469,6 @@ class LoopForegroundService : Service() {
 
     override fun onDestroy() {
         FileLogger.log(applicationContext, "LoopService", "onDestroy")
-        ShizukuManager.unbindUserService()
         serviceScope.cancel()
         super.onDestroy()
     }
