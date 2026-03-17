@@ -1,12 +1,10 @@
 package com.example.givemewifi
 
 import android.content.Context
-import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import java.lang.reflect.Field
 import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.ShizukuBinderWrapper
 
@@ -16,7 +14,6 @@ class HiddenWifiReflector(private val context: Context) {
     private val iWifiManagerStubClass by lazy { classForName("android.net.wifi.IWifiManager\$Stub") }
     private val wifiConfigurationClass by lazy { classForName("android.net.wifi.WifiConfiguration") }
     private val actionListenerClass by lazy { classForName("android.net.wifi.IActionListener") }
-    private val actionListenerStubClass by lazy { classForName("android.net.wifi.IActionListener\$Stub") }
 
     private val getServiceMethod by lazy {
         reflectedMethod(serviceManagerClass, "getService", String::class.java)
@@ -65,25 +62,17 @@ class HiddenWifiReflector(private val context: Context) {
             "connect_invoke package=$packageName extras=${extras.size()} config=${describeConfig(wifiConfiguration)}"
         )
 
-        val callbackState = ActionListenerState(context)
-        val actionListener = createActionListener(callbackState)
-        connectMethod.invoke(wifiManager, wifiConfiguration, -1, actionListener, packageName, extras)
+        connectMethod.invoke(wifiManager, wifiConfiguration, -1, null, packageName, extras)
 
-        val callbackCode = callbackState.lastCode
-        val callbackDetails = callbackState.lastDetails
-        val success = callbackCode != ActionListenerState.FAILURE
-        val details = if (callbackCode == null) {
-            "connect invoked; waiting for Wi-Fi broadcasts"
-        } else {
-            "connect callback code=$callbackCode details=${callbackDetails ?: "<none>"}"
-        }
+        val success = true
+        val details = "connect invoked with null IActionListener; waiting for Wi-Fi broadcasts"
         FileLogger.log(context, "HiddenWifi", "connect_result success=$success $details")
         return HiddenWifiActionResult(
             success = success,
             stage = "connect_invoked",
             details = details,
-            callbackCode = callbackCode,
-            callbackDetails = callbackDetails
+            callbackCode = null,
+            callbackDetails = null
         )
     }
 
@@ -149,32 +138,6 @@ class HiddenWifiReflector(private val context: Context) {
             ?: error("IWifiManager asInterface returned null")
     }
 
-    private fun createActionListener(state: ActionListenerState): Any {
-        val stub = actionListenerStubClass.getDeclaredConstructor().newInstance() as Binder
-        val methods = actionListenerClass.methods.associateBy { it.name }
-        val onSuccess = methods.getValue("onSuccess")
-        val onFailure = methods.getValue("onFailure")
-        val handler = java.lang.reflect.InvocationHandler { _, method, args ->
-            when (method.name) {
-                onSuccess.name -> {
-                    state.success()
-                    null
-                }
-                onFailure.name -> {
-                    val code = args?.getOrNull(0) as? Int ?: ActionListenerState.FAILURE
-                    state.failure(code)
-                    null
-                }
-                else -> method.invoke(stub, *(args ?: emptyArray()))
-            }
-        }
-        return Proxy.newProxyInstance(
-            actionListenerClass.classLoader,
-            arrayOf(actionListenerClass),
-            handler
-        )
-    }
-
     private fun enableHiddenApiAccessIfNeeded() {
         runCatching { HiddenApiBypass.addHiddenApiExemptions("") }
             .onFailure {
@@ -212,33 +175,6 @@ class HiddenWifiReflector(private val context: Context) {
         val bssid = runCatching { getField(config, "BSSID") as? String }.getOrNull() ?: "<null>"
         val preSharedKey = runCatching { getField(config, "preSharedKey") as? String }.getOrNull()?.length ?: -1
         return "ssid=$ssid bssid=$bssid preSharedKeyLength=$preSharedKey"
-    }
-
-    private class ActionListenerState(private val context: Context) {
-        @Volatile
-        var lastCode: Int? = null
-            private set
-
-        @Volatile
-        var lastDetails: String? = null
-            private set
-
-        fun success() {
-            lastCode = SUCCESS
-            lastDetails = "success"
-            FileLogger.log(context, "HiddenWifi", "action_listener success")
-        }
-
-        fun failure(code: Int) {
-            lastCode = code
-            lastDetails = "failure"
-            FileLogger.log(context, "HiddenWifi", "action_listener failure code=$code")
-        }
-
-        companion object {
-            const val SUCCESS = 0
-            const val FAILURE = -1
-        }
     }
 
     companion object {
