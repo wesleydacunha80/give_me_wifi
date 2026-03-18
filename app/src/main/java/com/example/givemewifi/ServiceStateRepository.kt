@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class LoopServiceState(
     val isRunning: Boolean = false,
     val currentCode: String? = null,
+    val successfulCode: String? = null,
     val networkName: String? = null,
     val networkBssid: String? = null,
     val networkMode: String? = null,
@@ -23,6 +24,7 @@ object ServiceStateRepository {
         mutableState.value = LoopServiceState(
             isRunning = true,
             currentCode = "00000000",
+            successfulCode = null,
             networkName = networkName,
             networkBssid = networkBssid,
             networkMode = networkMode,
@@ -35,15 +37,22 @@ object ServiceStateRepository {
         mutableState.value = mutableState.value.copy(
             isRunning = true,
             currentCode = code,
+            successfulCode = null,
             statusMessage = statusMessage,
             lastError = null
         )
     }
 
-    fun stop(lastCode: String?, statusMessage: String, lastError: String? = null) {
+    fun stop(
+        lastCode: String?,
+        statusMessage: String,
+        lastError: String? = null,
+        successfulCode: String? = null
+    ) {
         mutableState.value = mutableState.value.copy(
             isRunning = false,
             currentCode = lastCode,
+            successfulCode = successfulCode,
             statusMessage = statusMessage,
             lastError = lastError
         )

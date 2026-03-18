@@ -788,6 +788,10 @@ private fun ServiceStatusScreen(
                     value = serviceState.currentCode ?: "----"
                 )
 
+                serviceState.successfulCode?.let {
+                    NetworkInfoCard(label = "Successful code", value = it)
+                }
+
                 serviceState.lastError?.let {
                     NetworkInfoCard(label = "Last error", value = it)
                 }

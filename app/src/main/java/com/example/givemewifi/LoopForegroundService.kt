@@ -113,6 +113,8 @@ class LoopForegroundService : Service() {
             networkMode = networkMode
         )
 
+        normalizeWifiAtRunStart()
+
         loopJob = serviceScope.launch {
             try {
                 for (value in 0..99_999_999) {
@@ -127,7 +129,8 @@ class LoopForegroundService : Service() {
                             FileLogger.log(applicationContext, "LoopService", "connected code=$code ssid=$networkSsid result=success")
                             completeLoop(
                                 statusMessage = "Connected successfully to ${networkName ?: networkSsid}",
-                                lastCode = code
+                                lastCode = code,
+                                successfulCode = code
                             )
                             return@launch
                         }
@@ -194,18 +197,24 @@ class LoopForegroundService : Service() {
         )
     }
 
-    private fun completeLoop(statusMessage: String, lastCode: String?, lastError: String? = null) {
+    private fun completeLoop(
+        statusMessage: String,
+        lastCode: String?,
+        lastError: String? = null,
+        successfulCode: String? = null
+    ) {
         loopJob?.cancel()
         loopJob = null
         FileLogger.log(
             applicationContext,
             "LoopService",
-            "complete statusMessage=${statusMessage.replace(' ', '_')} lastCode=${lastCode ?: "<null>"} lastError=${lastError ?: "<none>"}"
+            "complete statusMessage=${statusMessage.replace(' ', '_')} lastCode=${lastCode ?: "<null>"} successfulCode=${successfulCode ?: "<none>"} lastError=${lastError ?: "<none>"}"
         )
         ServiceStateRepository.stop(
             lastCode = lastCode,
             statusMessage = statusMessage,
-            lastError = lastError
+            lastError = lastError,
+            successfulCode = successfulCode
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -270,16 +279,30 @@ class LoopForegroundService : Service() {
         notificationManager.createNotificationChannel(channel)
     }
 
-    private fun runDisconnectCommand() {
+    private fun runDisconnectCommand(reason: String) {
         FileLogger.log(applicationContext, "LoopService", "disconnect_dispatch")
         val result = hiddenWifiConnector.disconnectBestEffort()
         FileLogger.log(
             applicationContext,
             "LoopService",
-            "disconnect_result success=${result.success} stage=${result.stage} details=${sanitize(result.details)} callbackCode=${result.callbackCode ?: -1} callbackDetails=${sanitize(result.callbackDetails)}"
+            "disconnect_result reason=$reason success=${result.success} stage=${result.stage} details=${sanitize(result.details)} callbackCode=${result.callbackCode ?: -1} callbackDetails=${sanitize(result.callbackDetails)}"
         )
         if (!result.success) {
-            FileLogger.log(applicationContext, "LoopService", "disconnect_failed_continue=true")
+            FileLogger.log(applicationContext, "LoopService", "disconnect_failed_continue=true reason=$reason")
+        }
+    }
+
+    private fun normalizeWifiAtRunStart() {
+        val connectedSsid = currentConnectedSsid()
+        FileLogger.log(
+            applicationContext,
+            "LoopService",
+            "normalize_start connectedSsid=${connectedSsid ?: "<none>"}"
+        )
+        if (connectedSsid != null) {
+            runDisconnectCommand(reason = "run_start")
+        } else {
+            FileLogger.log(applicationContext, "LoopService", "normalize_skip already_disconnected=true")
         }
     }
 
@@ -289,8 +312,8 @@ class LoopForegroundService : Service() {
         networkMode: String,
         code: String
     ): ConnectionAttemptResult {
+        FileLogger.log(applicationContext, "LoopService", "attempt_start code=$code ssid=$ssid mode=$networkMode")
         return awaitConnectionResult(ssid, code) {
-            runDisconnectCommand()
             runHiddenWifiConnect(ssid, bssid, networkMode, code)
         }
     }
