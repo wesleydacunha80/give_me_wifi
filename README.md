@@ -1,33 +1,48 @@
 # Give Me Wifi
 
-Give Me Wifi is an experimental Android app built with Kotlin and Jetpack Compose for testing nearby Wi-Fi networks and running a foreground connection loop with Shizuku-backed hidden Wi-Fi APIs.
+Give Me Wifi is an experimental Android app for brute forcing Wi-Fi passwords in controlled, authorized environments.
 
-The app can scan nearby access points, let you pick a WPA2 or WPA3 network, and then start a foreground service that tries numeric passphrases in sequence while showing live progress in the app and in the notification shade.
+It scans nearby WPA2 and WPA3 access points, lets you choose a target network, and then starts a foreground service that iterates zero-padded 8-digit numeric passwords until a connection succeeds or the run stops with an error.
 
-## What It Does
+The app uses Kotlin, Jetpack Compose, Shizuku, and hidden Android Wi-Fi APIs.
+
+## What This Project Does
 
 - Scans nearby Wi-Fi access points on a real Android device
-- Shows available networks and basic details like signal, security mode, and BSSID
-- Lets you select a WPA2 or WPA3 network and start a connection loop
-- Runs the loop in a foreground service so progress stays visible while the app is backgrounded
-- Uses Shizuku plus hidden Wi-Fi APIs for privileged connect/disconnect operations
+- Shows network details such as signal, security mode, and BSSID
+- Lets you select a WPA2 or WPA3 target network
+- Brute forces zero-padded 8-digit numeric passwords starting at `00000000`
+- Runs the password loop in a foreground service so progress stays visible
+- Uses Shizuku-backed hidden Wi-Fi APIs to perform connect and disconnect operations
 - Writes detailed logs to a file that can be pulled later with ADB
+
+## Intended Use
+
+This project is intended for:
+
+- brute forcing Wi-Fi passwords on networks you own or are explicitly authorized to test
+- password recovery in controlled environments where you know the search space is numeric
+- Android and Shizuku experimentation around hidden Wi-Fi APIs
+- device-specific Wi-Fi behavior research and debugging
+
+This repository should be treated as an experimental security testing tool. It is not a general-purpose Wi-Fi utility app.
 
 ## How It Works
 
 At a high level, the app does the following:
 
-1. Uses normal Android Wi-Fi scan APIs to discover nearby networks
-2. Lets you choose a supported target network
+1. Uses standard Android Wi-Fi scan APIs to discover nearby networks
+2. Lets you pick a supported WPA2 or WPA3 target
 3. Starts a foreground service when you press `Start!`
-4. Uses Shizuku-backed hidden Wi-Fi APIs to attempt a connection
-5. Listens for Wi-Fi broadcast events to determine whether the attempt:
-   - connected successfully
-   - failed due to authentication
-   - failed due to another Wi-Fi or system error
-6. Stops when the correct password is found or when a fatal error occurs
+4. Normalizes Wi-Fi state once at service startup
+5. Uses hidden Android Wi-Fi APIs through Shizuku to attempt authentication with a numeric password
+6. Listens for Wi-Fi broadcast events to classify each attempt as:
+   - successful connection
+   - authentication failure
+   - fatal Wi-Fi or system error
+7. Stops immediately when the correct password is found or when a fatal error occurs
 
-The current loop uses zero-padded numeric passwords starting at `00000000`.
+The current password strategy is intentionally narrow: the app tries only zero-padded 8-digit numeric passwords.
 
 ## Requirements
 
@@ -45,6 +60,7 @@ Notes:
 - The app currently supports WPA2 and WPA3 networks only
 - Hidden Wi-Fi APIs can behave differently across Android versions and OEM builds
 - Because the app actively changes Wi-Fi state, wireless ADB may be disrupted while testing
+- This project is designed around Shizuku in `adb shell` mode
 
 ## Running The App
 
@@ -57,7 +73,7 @@ Notes:
 7. Tap `Start!`
 8. Follow progress on the status screen or in the foreground notification
 
-The service status screen shows the current attempt, service state, and any last error returned by the hidden Wi-Fi path.
+The service status screen shows the current attempt, successful code when found, service state, and any last error returned by the hidden Wi-Fi path.
 
 ## Logs
 
@@ -75,12 +91,13 @@ adb pull /sdcard/Android/data/com.example.givemewifi/files/logs/give-me-wifi.log
 
 The log includes things like:
 
-- service start/stop
+- service start and stop
 - each code being tried
 - hidden Wi-Fi API diagnostics
 - Wi-Fi broadcast actions received
 - authentication failures
-- connection success or fatal errors
+- successful connections
+- fatal errors and cleanup state
 
 ## Building With Gradle
 
@@ -114,7 +131,7 @@ Open the repository root in Android Studio and let Gradle sync. The project alre
 
 ## Project Status
 
-This project is experimental and intentionally low-level. It relies on hidden Wi-Fi APIs and Shizuku, so compatibility may vary across devices and vendors.
+This project is experimental and intentionally low-level. It is a Wi-Fi password brute-forcing tool built on top of hidden Android Wi-Fi APIs and Shizuku, so compatibility may vary across devices and vendors.
 
 If something behaves unexpectedly on your device, pull the log file first. Most debugging work for this project starts there.
 
